@@ -3,6 +3,7 @@ package com.example.notely
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -14,25 +15,25 @@ import androidx.core.content.edit
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.seconds
 import java.security.KeyStore
-import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.SecretKeyFactory
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.PBEKeySpec
-import javax.crypto.spec.SecretKeySpec
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -41,10 +42,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val BIOMETRIC_KEY_NAME = "notely_biometric_key"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        private const val SALT_SIZE = 16
-        private const val IV_SIZE = 12
-        private const val KEY_SIZE = 256
-        private const val ITERATIONS = 65536
+        private const val BYPASS_AUTO_LOCK_MAX_MS = 120_000L
     }
 
     // THEME
@@ -93,6 +91,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private var lastBackgroundTimestamp: Long = 0
     private var isBypassingAutoLock = false
+    private var bypassAutoLockTimestamp: Long = 0L
 
     fun setAutoLockTimeout(timeoutMs: Long) {
         _autoLockTimeout.value = timeoutMs
@@ -101,6 +100,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun bypassAutoLock() {
         isBypassingAutoLock = true
+        bypassAutoLockTimestamp = SystemClock.elapsedRealtime()
+    }
+
+    fun cancelBypassAutoLock() {
+        isBypassingAutoLock = false
+        bypassAutoLockTimestamp = 0L
+    }
+
+    private fun clearClipboard() {
+        try {
+            val clipboard = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                clipboard.clearPrimaryClip()
+            } else if (clipboard.hasPrimaryClip()) {
+                val clip = android.content.ClipData.newPlainText("Notely", "")
+                @Suppress("UsePropertyAccessSyntax")
+                clipboard.setPrimaryClip(clip)
+            }
+        } catch (_: Exception) {
+        }
     }
 
     fun onAppStop() {
@@ -109,22 +128,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (isBypassingAutoLock) return
 
         if (_isClipboardClearEnabled.value) {
-            try {
-                val clipboard = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                if (clipboard.hasPrimaryClip()) {
-                    val clip = android.content.ClipData.newPlainText("Notely", "")
-                    @Suppress("UsePropertyAccessSyntax")
-                    clipboard.setPrimaryClip(clip)
-                }
-            } catch (_: Exception) {
-            }
+            clearClipboard()
+        }
+
+        // Lock immediately when timeout is set to "Immediately" so notes don't stay mounted in background
+        if (_autoLockTimeout.value == 0L && _isAuthenticated.value) {
+            _isAuthenticated.value = false
         }
     }
 
     fun onAppStart() {
         if (isBypassingAutoLock) {
+            val bypassElapsed = SystemClock.elapsedRealtime() - bypassAutoLockTimestamp
             isBypassingAutoLock = false
-            return
+            bypassAutoLockTimestamp = 0L
+            if (bypassElapsed <= BYPASS_AUTO_LOCK_MAX_MS) {
+                return
+            }
         }
 
         if (_autoLockTimeout.value == -1L) return
@@ -279,11 +299,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun executeSelfDestruct() {
         viewModelScope.launch(Dispatchers.IO) {
-            database.clearAllTables()
-            NoteDatabase.wipeDatabaseKeys(getApplication())
+            NoteDatabase.destroyDatabase(getApplication())
             pinManager.wipeAllSecureData()
             deleteBiometricKey()
-            prefs.edit { clear() }
+            clearClipboard()
+            prefs.edit(commit = true) { clear() }
 
             launch(Dispatchers.Main) {
                 _isPinSet.value = false
@@ -296,6 +316,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _isDarkTheme.value = false
                 _autoLockTimeout.value = 0L
                 _isPinLockoutEnabled.value = true
+                _lockoutTimeRemaining.value = 0L
                 _errorMessage.value = "Device data wiped for security."
             }
         }
@@ -342,9 +363,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         BIOMETRIC_KEY_NAME,
                         KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
                     )
+                        .setKeySize(256)
                         .setBlockModes(KeyProperties.BLOCK_MODE_CBC)
                         .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_PKCS7)
                         .setUserAuthenticationRequired(true)
+                        .setInvalidatedByBiometricEnrollment(true)
                         .build()
                 )
                 keyGenerator.generateKey()
@@ -367,6 +390,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun showBiometricPrompt(activity: FragmentActivity) {
+        if (pinManager.getRemainingLockoutTime() > 0) {
+            startLockoutTimer()
+            return
+        }
+
         val executor = ContextCompat.getMainExecutor(activity)
 
         val biometricPrompt = BiometricPrompt(activity, executor,
@@ -410,11 +438,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // NOTE LOGIC
-    private val database = NoteDatabase.getDatabase(application)
-    private val noteDao = database.noteDao()
-
-    val allNotes = noteDao.getAllNotes()
+    // NOTE LOGIC (Database is only unlocked/opened once authenticated)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val allNotes = isAuthenticated.flatMapLatest { authenticated ->
+        if (authenticated) {
+            flow {
+                emitAll(NoteDatabase.getDatabase(getApplication()).noteDao().getAllNotes())
+            }.flowOn(Dispatchers.IO)
+        } else {
+            flowOf(emptyList())
+        }
+    }
 
     suspend fun saveNoteSynchronous(
         existingNote: Note?,
@@ -445,48 +479,39 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             isFavorite = existingNote?.isFavorite ?: false
         )
 
-        val newId = if (existingNote == null || existingNote.id == 0) {
-            noteDao.insert(note).toInt()
-        } else {
-            noteDao.update(note)
-            existingNote.id
+        val newId = withContext(Dispatchers.IO) {
+            val dao = NoteDatabase.getDatabase(getApplication()).noteDao()
+            if (existingNote == null || existingNote.id == 0) {
+                dao.insert(note).toInt()
+            } else {
+                dao.update(note)
+                existingNote.id
+            }
         }
 
         return note.copy(id = newId)
     }
 
     fun deleteNote(note: Note) {
-        viewModelScope.launch { noteDao.delete(note) }
+        viewModelScope.launch(Dispatchers.IO) {
+            NoteDatabase.getDatabase(getApplication()).noteDao().delete(note)
+        }
     }
 
     fun toggleFavorite(note: Note) {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val updatedNote = note.copy(isFavorite = !note.isFavorite)
-            noteDao.update(updatedNote)
+            NoteDatabase.getDatabase(getApplication()).noteDao().update(updatedNote)
         }
     }
 
     // ENCRYPTED IMPORT / EXPORT LOGIC
-    private val gson = Gson()
-
     fun exportEncryptedNotes(uri: Uri, password: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val notesList = allNotes.first()
-                val jsonString = gson.toJson(notesList)
-                val plainBytes = jsonString.toByteArray(Charsets.UTF_8)
-                val salt = ByteArray(SALT_SIZE)
-                SecureRandom().nextBytes(salt)
-                val secretKey = deriveKey(password, salt)
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, secretKey)
-                val iv = cipher.iv
-                val encryptedBytes = cipher.doFinal(plainBytes)
-
+                val notesList = NoteDatabase.getDatabase(getApplication()).noteDao().getAllNotes().first()
                 getApplication<Application>().contentResolver.openOutputStream(uri)?.use { output ->
-                    output.write(salt)
-                    output.write(iv)
-                    output.write(encryptedBytes)
+                    BackupCrypto.encryptNotes(notesList, password, output)
                 }
             } catch (_: Exception) {
                 _errorMessage.value = "Export Failed: An error occurred during encryption."
@@ -498,44 +523,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
-                    val salt = ByteArray(SALT_SIZE)
-                    if (input.read(salt) != SALT_SIZE) throw Exception("Invalid file format")
-                    val iv = ByteArray(IV_SIZE)
-                    if (input.read(iv) != IV_SIZE) throw Exception("Invalid file format")
-                    val encryptedBytes = input.readBytes()
-
-                    val secretKey = deriveKey(password, salt)
-                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                    val spec = GCMParameterSpec(128, iv)
-                    cipher.init(Cipher.DECRYPT_MODE, secretKey, spec)
-
-                    val plainBytes = cipher.doFinal(encryptedBytes)
-                    val jsonString = String(plainBytes, Charsets.UTF_8)
-                    val type = object : TypeToken<List<Note>>() {}.type
-                    val importedNotes: List<Note> = gson.fromJson(jsonString, type)
-
-                    val notesToInsert = importedNotes.map { note ->
-                        note.copy(id = 0)
-                    }
-                    noteDao.insertAll(notesToInsert)
+                    val notesToInsert = BackupCrypto.decryptNotes(input, password)
+                    NoteDatabase.getDatabase(getApplication()).noteDao().insertAll(notesToInsert)
                 }
                 _errorMessage.value = "Import Successful"
             } catch (_: Exception) {
                 _errorMessage.value = "Import Failed: Incorrect Password or Corrupt File"
             }
-        }
-    }
-
-    private fun deriveKey(password: String, salt: ByteArray): SecretKey {
-        val passwordChars = password.toCharArray()
-        val spec = PBEKeySpec(passwordChars, salt, ITERATIONS, KEY_SIZE)
-        try {
-            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-            val tmp = factory.generateSecret(spec)
-            return SecretKeySpec(tmp.encoded, "AES")
-        } finally {
-            spec.clearPassword()
-            passwordChars.fill('\u0000')
         }
     }
 }

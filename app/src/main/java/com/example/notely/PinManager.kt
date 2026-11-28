@@ -25,7 +25,9 @@ class PinManager(context: Context) {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
 
         // --- SECURITY CONFIGURATION ---
-        private const val ITERATIONS = 100_000
+        private const val LEGACY_ITERATIONS = 100_000
+        private const val ITERATIONS = 600_000
+        private const val FORMAT_V2_PREFIX = "v2"
         private const val KEY_LENGTH = 256
         private const val SALT_LENGTH = 16
 
@@ -47,14 +49,14 @@ class PinManager(context: Context) {
      */
     fun savePin(pin: String) {
         val salt = generateSalt()
-        val hash = hashPin(pin, salt)
+        val hash = hashPin(pin, salt, ITERATIONS)
 
-        // Combine them so we store everything in one encrypted package
-        val dataToStore = "$salt:$hash"
+        // Combine version, iteration count, salt, and hash in one encrypted package
+        val dataToStore = "$FORMAT_V2_PREFIX:$ITERATIONS:$salt:$hash"
 
         val encryptedData = encryptData(dataToStore)
 
-        sharedPreferences.edit {
+        sharedPreferences.edit(commit = true) {
             putString("ENCRYPTED_PIN_DATA", encryptedData)
             putInt("FAILED_ATTEMPTS", 0)
             putLong("LOCKOUT_TIMESTAMP", 0)
@@ -70,13 +72,28 @@ class PinManager(context: Context) {
             val decryptedString = decryptData(encryptedData)
             val parts = decryptedString.split(":")
 
-            if (parts.size != 2) return false
+            val iterations: Int
+            val storedSalt: String
+            val storedHash: String
 
-            val storedSalt = parts[0]
-            val storedHash = parts[1]
+            if (parts.size == 4 && parts[0] == FORMAT_V2_PREFIX) {
+                iterations = parts[1].toIntOrNull()?.takeIf { it >= LEGACY_ITERATIONS } ?: return false
+                storedSalt = parts[2]
+                storedHash = parts[3]
+            } else if (parts.size == 2) {
+                // Legacy v1 format: salt:hash (100,000 iterations)
+                iterations = LEGACY_ITERATIONS
+                storedSalt = parts[0]
+                storedHash = parts[1]
+            } else {
+                return false
+            }
 
-            val inputHash = hashPin(inputPin, storedSalt)
-            return java.security.MessageDigest.isEqual(inputHash.toByteArray(Charsets.UTF_8), storedHash.toByteArray(Charsets.UTF_8))
+            val inputHash = hashPin(inputPin, storedSalt, iterations)
+            return java.security.MessageDigest.isEqual(
+                inputHash.toByteArray(Charsets.UTF_8),
+                storedHash.toByteArray(Charsets.UTF_8)
+            )
         } catch (_: Exception) {
             // Sentinel: Prevent information leakage from cryptographic exceptions
             return false
@@ -114,10 +131,10 @@ class PinManager(context: Context) {
 
     fun saveSelfDestructPin(pin: String) {
         val salt = generateSalt()
-        val hash = hashPin(pin, salt)
-        val dataToStore = "$salt:$hash"
+        val hash = hashPin(pin, salt, ITERATIONS)
+        val dataToStore = "$FORMAT_V2_PREFIX:$ITERATIONS:$salt:$hash"
         val encryptedData = encryptData(dataToStore)
-        sharedPreferences.edit {
+        sharedPreferences.edit(commit = true) {
             putString("ENCRYPTED_SELF_DESTRUCT_PIN_DATA", encryptedData)
         }
     }
@@ -132,13 +149,13 @@ class PinManager(context: Context) {
     }
 
     fun clearSelfDestructPin() {
-        sharedPreferences.edit {
+        sharedPreferences.edit(commit = true) {
             remove("ENCRYPTED_SELF_DESTRUCT_PIN_DATA")
         }
     }
 
     fun wipeAllSecureData() {
-        sharedPreferences.edit { clear() }
+        sharedPreferences.edit(commit = true) { clear() }
         try {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE)
             keyStore.load(null)
@@ -175,6 +192,7 @@ class PinManager(context: Context) {
                 KEY_ALIAS,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
             )
+                .setKeySize(256)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                 .build()
@@ -207,6 +225,9 @@ class PinManager(context: Context) {
 
     private fun decryptData(base64Data: String): String {
         val combined = Base64.decode(base64Data, Base64.NO_WRAP)
+        if (combined.size <= 12) {
+            throw IllegalArgumentException("Corrupted encrypted PIN blob")
+        }
 
         // GCM IV is standard 12 bytes
         val iv = ByteArray(12)
@@ -220,7 +241,11 @@ class PinManager(context: Context) {
         cipher.init(Cipher.DECRYPT_MODE, getSecretKey(), spec)
 
         val decoded = cipher.doFinal(encryptedData)
-        return String(decoded, Charsets.UTF_8)
+        return try {
+            String(decoded, Charsets.UTF_8)
+        } finally {
+            decoded.fill(0)
+        }
     }
 
     // --- HELPERS (Rate Limiting & Hashing) ---
@@ -233,7 +258,7 @@ class PinManager(context: Context) {
         val duration = sharedPreferences.getLong("LOCKOUT_DURATION", 0)
         val now = SystemClock.elapsedRealtime()
 
-        if (lockoutTime - now > duration) {
+        if (duration > 0L && lockoutTime - now > duration) {
             val lockoutTimeWall = sharedPreferences.getLong("LOCKOUT_TIMESTAMP_WALL", 0)
             return System.currentTimeMillis() < lockoutTimeWall
         }
@@ -285,7 +310,7 @@ class PinManager(context: Context) {
         val duration = sharedPreferences.getLong("LOCKOUT_DURATION", 0)
         val now = SystemClock.elapsedRealtime()
 
-        if (lockoutTime - now > duration) {
+        if (duration > 0L && lockoutTime - now > duration) {
             val lockoutTimeWall = sharedPreferences.getLong("LOCKOUT_TIMESTAMP_WALL", 0)
             val nowWall = System.currentTimeMillis()
             return if (nowWall < lockoutTimeWall) (lockoutTimeWall - nowWall) / 1000 else 0
@@ -301,17 +326,19 @@ class PinManager(context: Context) {
         return Base64.encodeToString(salt, Base64.NO_WRAP)
     }
 
-    private fun hashPin(pin: String, salt: String): String {
+    private fun hashPin(pin: String, salt: String, iterations: Int): String {
         val saltBytes = Base64.decode(salt, Base64.NO_WRAP)
         val pinChars = pin.toCharArray()
-        val spec = PBEKeySpec(pinChars, saltBytes, ITERATIONS, KEY_LENGTH)
+        val spec = PBEKeySpec(pinChars, saltBytes, iterations, KEY_LENGTH)
+        var hashBytes: ByteArray? = null
         try {
             val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-            val hashBytes = factory.generateSecret(spec).encoded
+            hashBytes = factory.generateSecret(spec).encoded
             return Base64.encodeToString(hashBytes, Base64.NO_WRAP)
         } finally {
             spec.clearPassword()
             pinChars.fill('\u0000')
+            hashBytes?.fill(0)
         }
     }
 }

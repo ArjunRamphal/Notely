@@ -13,7 +13,6 @@ composeBom = "2026.01.01"
 materialIconsExtended = "1.7.8"
 navigationCompose = "2.9.7"
 roomVersion = "2.8.4"
-securityCrypto = "1.1.0"
 sqlite = "2.6.2"
 symbolProcessingGradlePlugin = "KSP_VERSION"
 biometricKtx = "1.1.0"
@@ -31,7 +30,6 @@ androidx-navigation-compose = { module = "androidx.navigation:navigation-compose
 androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "roomVersion" }
 androidx-room-ktx = { module = "androidx.room:room-ktx", version.ref = "roomVersion" }
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "roomVersion" }
-androidx-security-crypto = { module = "androidx.security:security-crypto", version.ref = "securityCrypto" }
 androidx-sqlite = { module = "androidx.sqlite:sqlite", version.ref = "sqlite" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "junitVersion" }

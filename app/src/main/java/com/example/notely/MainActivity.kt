@@ -529,9 +529,10 @@ fun SettingsScreen(
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
     ) { uri ->
+        val passwordToUse = tempPassword
+        tempPassword = ""
         uri?.let {
-            viewModel.exportEncryptedNotes(it, tempPassword)
-            tempPassword = ""
+            viewModel.exportEncryptedNotes(it, passwordToUse)
             Toast.makeText(context, "Encrypted Export Started...", Toast.LENGTH_SHORT).show()
         }
     }
@@ -769,6 +770,7 @@ fun SettingsScreen(
                                     viewModel.bypassAutoLock()
                                     importLauncher.launch(arrayOf("*/*"))
                                 } catch (_: Exception) {
+                                    viewModel.cancelBypassAutoLock()
                                     Toast.makeText(context, "Could not open file picker", Toast.LENGTH_SHORT).show()
                                 }
                             }
@@ -800,7 +802,11 @@ fun SettingsScreen(
 
         if (showExportPasswordDialog) {
             AlertDialog(
-                onDismissRequest = { showExportPasswordDialog = false },
+                onDismissRequest = {
+                    showExportPasswordDialog = false
+                    tempPassword = ""
+                    exportPasswordVisible = false
+                },
                 title = { Text("Set Backup Password") },
                 text = {
                     Column {
@@ -812,7 +818,7 @@ fun SettingsScreen(
                             label = { Text("Password") },
                             singleLine = true,
                             visualTransformation = if (exportPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                             trailingIcon = {
                                 IconButton(onClick = { exportPasswordVisible = !exportPasswordVisible }) {
                                     Icon(if (exportPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = if (exportPasswordVisible) "Hide password" else "Show password")
@@ -825,24 +831,37 @@ fun SettingsScreen(
                     Button(
                         onClick = {
                             showExportPasswordDialog = false
+                            exportPasswordVisible = false
                             // NEW: Bypass auto lock before launching export picker
                             try {
                                 viewModel.bypassAutoLock()
                                 exportLauncher.launch("notely_backup.enc")
                             } catch (_: Exception) {
+                                viewModel.cancelBypassAutoLock()
+                                tempPassword = ""
                                 Toast.makeText(context, "Could not open file picker", Toast.LENGTH_SHORT).show()
                             }
                         },
                         enabled = tempPassword.isNotEmpty()
                     ) { Text("Save") }
                 },
-                dismissButton = { TextButton(onClick = { showExportPasswordDialog = false }) { Text("Cancel") } }
+                dismissButton = {
+                    TextButton(onClick = {
+                        showExportPasswordDialog = false
+                        tempPassword = ""
+                        exportPasswordVisible = false
+                    }) { Text("Cancel") }
+                }
             )
         }
 
         if (showImportPasswordDialog) {
             AlertDialog(
-                onDismissRequest = { showImportPasswordDialog = false },
+                onDismissRequest = {
+                    showImportPasswordDialog = false
+                    tempPassword = ""
+                    importPasswordVisible = false
+                },
                 title = { Text("Unlock Backup") },
                 text = {
                     Column {
@@ -854,7 +873,7 @@ fun SettingsScreen(
                             label = { Text("Password") },
                             singleLine = true,
                             visualTransformation = if (importPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                             trailingIcon = {
                                 IconButton(onClick = { importPasswordVisible = !importPasswordVisible }) {
                                     Icon(if (importPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff, contentDescription = if (importPasswordVisible) "Hide password" else "Show password")
@@ -869,6 +888,7 @@ fun SettingsScreen(
                             if (selectedImportUri != null) {
                                 viewModel.importEncryptedNotes(selectedImportUri!!, tempPassword)
                                 tempPassword = ""
+                                importPasswordVisible = false
                                 showImportPasswordDialog = false
                                 Toast.makeText(context, "Restoring...", Toast.LENGTH_SHORT).show()
                             }
@@ -876,7 +896,13 @@ fun SettingsScreen(
                         enabled = tempPassword.isNotEmpty()
                     ) { Text("Restore") }
                 },
-                dismissButton = { TextButton(onClick = { showImportPasswordDialog = false }) { Text("Cancel") } }
+                dismissButton = {
+                    TextButton(onClick = {
+                        showImportPasswordDialog = false
+                        tempPassword = ""
+                        importPasswordVisible = false
+                    }) { Text("Cancel") }
+                }
             )
         }
 
@@ -1106,7 +1132,7 @@ fun PinScreen(title: String, viewModel: AppViewModel, isSetup: Boolean, isScramb
             }
         )
 
-        if (!isSetup && isBiometricEnabled && activity != null) {
+        if (!isSetup && isBiometricEnabled && activity != null && !isLockedOut) {
             Spacer(modifier = Modifier.height(32.dp))
             IconButton(
                 onClick = { viewModel.showBiometricPrompt(activity) },
