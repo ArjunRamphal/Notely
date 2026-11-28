@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -22,16 +23,16 @@ class PinManager(context: Context) {
     companion object {
         private const val KEY_ALIAS = "notely_pin_key"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+
+        // --- SECURITY CONFIGURATION ---
+        private const val ITERATIONS = 100_000
+        private const val KEY_LENGTH = 256
+        private const val SALT_LENGTH = 16
+
+        private const val MAX_ATTEMPTS = 5
+        // Base lockout is 30 minutes (30 * 60 * 1000)
+        private const val BASE_LOCKOUT_DURATION_MS = 1_800_000L
     }
-
-    // --- SECURITY CONFIGURATION ---
-    private val ITERATIONS = 100_000
-    private val KEY_LENGTH = 256
-    private val SALT_LENGTH = 16
-
-    private val MAX_ATTEMPTS = 5
-    // Base lockout is 30 minutes (30 * 60 * 1000)
-    private val BASE_LOCKOUT_DURATION_MS = 1_800_000L
 
     init {
         createKeyStoreKey()
@@ -53,14 +54,14 @@ class PinManager(context: Context) {
 
         val encryptedData = encryptData(dataToStore)
 
-        sharedPreferences.edit()
-            .putString("ENCRYPTED_PIN_DATA", encryptedData)
-            .putInt("FAILED_ATTEMPTS", 0)
-            .putLong("LOCKOUT_TIMESTAMP", 0)
-            .putLong("LOCKOUT_TIMESTAMP_WALL", 0)
-            .putLong("LOCKOUT_DURATION", 0)
-            .putInt("LOCKOUT_MULTIPLIER", 1) // Reset multiplier
-            .apply()
+        sharedPreferences.edit {
+            putString("ENCRYPTED_PIN_DATA", encryptedData)
+            putInt("FAILED_ATTEMPTS", 0)
+            putLong("LOCKOUT_TIMESTAMP", 0)
+            putLong("LOCKOUT_TIMESTAMP_WALL", 0)
+            putLong("LOCKOUT_DURATION", 0)
+            putInt("LOCKOUT_MULTIPLIER", 1) // Reset multiplier
+        }
     }
 
     private fun verifyPinHash(inputPin: String, encryptedData: String?): Boolean {
@@ -76,7 +77,7 @@ class PinManager(context: Context) {
 
             val inputHash = hashPin(inputPin, storedSalt)
             return java.security.MessageDigest.isEqual(inputHash.toByteArray(Charsets.UTF_8), storedHash.toByteArray(Charsets.UTF_8))
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             // Sentinel: Prevent information leakage from cryptographic exceptions
             return false
         }
@@ -116,9 +117,9 @@ class PinManager(context: Context) {
         val hash = hashPin(pin, salt)
         val dataToStore = "$salt:$hash"
         val encryptedData = encryptData(dataToStore)
-        sharedPreferences.edit()
-            .putString("ENCRYPTED_SELF_DESTRUCT_PIN_DATA", encryptedData)
-            .apply()
+        sharedPreferences.edit {
+            putString("ENCRYPTED_SELF_DESTRUCT_PIN_DATA", encryptedData)
+        }
     }
 
     fun isSelfDestructPinSet(): Boolean {
@@ -131,20 +132,20 @@ class PinManager(context: Context) {
     }
 
     fun clearSelfDestructPin() {
-        sharedPreferences.edit()
-            .remove("ENCRYPTED_SELF_DESTRUCT_PIN_DATA")
-            .apply()
+        sharedPreferences.edit {
+            remove("ENCRYPTED_SELF_DESTRUCT_PIN_DATA")
+        }
     }
 
     fun wipeAllSecureData() {
-        sharedPreferences.edit().clear().apply()
+        sharedPreferences.edit { clear() }
         try {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE)
             keyStore.load(null)
             if (keyStore.containsAlias(KEY_ALIAS)) {
                 keyStore.deleteEntry(KEY_ALIAS)
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             // Sentinel: Prevent information leakage from cryptographic exceptions
         }
     }
@@ -155,7 +156,7 @@ class PinManager(context: Context) {
     }
 
     fun setLockoutEnabled(enabled: Boolean) {
-        sharedPreferences.edit().putBoolean("LOCKOUT_ENABLED", enabled).apply()
+        sharedPreferences.edit { putBoolean("LOCKOUT_ENABLED", enabled) }
         // If the user turns off the lockout timer, completely clear any active penalties
         if (!enabled) {
             resetFailures()
@@ -244,31 +245,30 @@ class PinManager(context: Context) {
         if (!isLockoutEnabled()) return
 
         val failures = sharedPreferences.getInt("FAILED_ATTEMPTS", 0) + 1
-        val editor = sharedPreferences.edit()
+        sharedPreferences.edit {
+            if (failures >= MAX_ATTEMPTS) {
+                val multiplier = sharedPreferences.getInt("LOCKOUT_MULTIPLIER", 1)
+                val duration = BASE_LOCKOUT_DURATION_MS * multiplier
 
-        if (failures >= MAX_ATTEMPTS) {
-            val multiplier = sharedPreferences.getInt("LOCKOUT_MULTIPLIER", 1)
-            val duration = BASE_LOCKOUT_DURATION_MS * multiplier
-
-            editor.putLong("LOCKOUT_TIMESTAMP", SystemClock.elapsedRealtime() + duration)
-            editor.putLong("LOCKOUT_TIMESTAMP_WALL", System.currentTimeMillis() + duration)
-            editor.putLong("LOCKOUT_DURATION", duration)
-            editor.putInt("LOCKOUT_MULTIPLIER", multiplier * 2) // Double it for the next lockout
-            editor.putInt("FAILED_ATTEMPTS", 0) // Reset so they get 5 fresh attempts AFTER the lockout expires
-        } else {
-            editor.putInt("FAILED_ATTEMPTS", failures)
+                putLong("LOCKOUT_TIMESTAMP", SystemClock.elapsedRealtime() + duration)
+                putLong("LOCKOUT_TIMESTAMP_WALL", System.currentTimeMillis() + duration)
+                putLong("LOCKOUT_DURATION", duration)
+                putInt("LOCKOUT_MULTIPLIER", multiplier * 2) // Double it for the next lockout
+                putInt("FAILED_ATTEMPTS", 0) // Reset so they get 5 fresh attempts AFTER the lockout expires
+            } else {
+                putInt("FAILED_ATTEMPTS", failures)
+            }
         }
-        editor.apply()
     }
 
     fun resetFailures() {
-        sharedPreferences.edit()
-            .putInt("FAILED_ATTEMPTS", 0)
-            .putLong("LOCKOUT_TIMESTAMP", 0)
-            .putLong("LOCKOUT_TIMESTAMP_WALL", 0)
-            .putLong("LOCKOUT_DURATION", 0)
-            .putInt("LOCKOUT_MULTIPLIER", 1) // Completely resets the punishment bracket
-            .apply()
+        sharedPreferences.edit {
+            putInt("FAILED_ATTEMPTS", 0)
+            putLong("LOCKOUT_TIMESTAMP", 0)
+            putLong("LOCKOUT_TIMESTAMP_WALL", 0)
+            putLong("LOCKOUT_DURATION", 0)
+            putInt("LOCKOUT_MULTIPLIER", 1) // Completely resets the punishment bracket
+        }
     }
 
     fun getFailedAttempts(): Int {

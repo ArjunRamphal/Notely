@@ -22,7 +22,7 @@ object StyleSerializer {
             try {
                 val parts = entry.split(":")
                 StyleSpan(parts[0].toInt(), parts[1].toInt(), parts[2].contains("B"), parts[2].contains("I"))
-            } catch (e: Exception) { null }
+            } catch (_: Exception) { null }
         }
     }
 
@@ -84,7 +84,7 @@ class RichTextState(
         }
 
         // 2. Add new typing style if strictly inserting text
-        var finalSpans = shiftedSpans.toMutableList()
+        val finalSpans = shiftedSpans.toMutableList()
         if (diff > 0 && (isTypingBold || isTypingItalic)) {
             finalSpans.add(StyleSpan(cursorIndex - diff, cursorIndex, isTypingBold, isTypingItalic))
         }
@@ -105,7 +105,7 @@ class RichTextState(
 
         // 2. Handle Selection (Apply/Remove Style)
         // Logic: If ANY part of selection is NOT styled -> Apply Style.
-        // Only if ALL of selection IS styled -> Remove Style.
+        // Only if ALL selection IS styled -> Remove Style.
 
         // Break timeline into atomic segments
         val boundaries = sortedSetOf(start, end)

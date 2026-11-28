@@ -6,7 +6,6 @@ import android.content.ContextWrapper
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.activity.enableEdgeToEdge
@@ -55,7 +54,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
@@ -66,8 +64,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -75,6 +71,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 enum class AppScreen { NotesList, Editor, Settings, ChangePin, SetSelfDestructPin }
 enum class ChangePinStage { VerifyOld, SetNew }
@@ -275,20 +272,26 @@ fun NotesScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 DockedSearchBar(
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    onSearch = {},
-                    active = false,
-                    onActiveChange = {},
-                    placeholder = { Text("Search...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                    inputField = {
+                        SearchBarDefaults.InputField(
+                            query = searchQuery,
+                            onQueryChange = { searchQuery = it },
+                            onSearch = {},
+                            expanded = false,
+                            onExpandedChange = {},
+                            placeholder = { Text("Search...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                    }
+                                }
                             }
-                        }
+                        )
                     },
+                    expanded = false,
+                    onExpandedChange = {},
                     modifier = Modifier.weight(1f)
                 ) {}
                 IconButton(onClick = { viewModel.toggleTheme() }, modifier = Modifier.size(48.dp)) {
@@ -468,7 +471,7 @@ fun NoteCard(
             Spacer(modifier = Modifier.height(8.dp))
             // ⚡ Bolt: Memoize expensive date formatting to avoid recalculation on every recomposition
             val dateText = remember(note.timestamp) {
-                java.text.SimpleDateFormat("MMM dd, HH:mm", java.util.Locale.getDefault())
+                java.text.SimpleDateFormat("MMM dd, HH:mm", Locale.getDefault())
                     .format(java.util.Date(note.timestamp))
             }
             Text(dateText, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -765,7 +768,7 @@ fun SettingsScreen(
                                 try {
                                     viewModel.bypassAutoLock()
                                     importLauncher.launch(arrayOf("*/*"))
-                                } catch (e: Exception) {
+                                } catch (_: Exception) {
                                     Toast.makeText(context, "Could not open file picker", Toast.LENGTH_SHORT).show()
                                 }
                             }
@@ -826,7 +829,7 @@ fun SettingsScreen(
                             try {
                                 viewModel.bypassAutoLock()
                                 exportLauncher.launch("notely_backup.enc")
-                            } catch (e: Exception) {
+                            } catch (_: Exception) {
                                 Toast.makeText(context, "Could not open file picker", Toast.LENGTH_SHORT).show()
                             }
                         },
@@ -1060,9 +1063,9 @@ fun PinScreen(title: String, viewModel: AppViewModel, isSetup: Boolean, isScramb
             val seconds = lockoutTime % 60
 
             val formattedTime = if (hours > 0) {
-                String.format("%02d:%02d:%02d", hours, minutes, seconds)
+                String.format(Locale.getDefault(), "%02d:%02d:%02d", hours, minutes, seconds)
             } else {
-                String.format("%02d:%02d", minutes, seconds)
+                String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds)
             }
 
             Text(
@@ -1090,7 +1093,7 @@ fun PinScreen(title: String, viewModel: AppViewModel, isSetup: Boolean, isScramb
                         if (isSetup) viewModel.setPin(pin)
                         else {
                             viewModel.checkPin(pin)
-                            if (viewModel.isAuthenticated.value == false) pin = ""
+                            if (!viewModel.isAuthenticated.value) pin = ""
                         }
                     }
                 }

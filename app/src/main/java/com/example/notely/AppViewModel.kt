@@ -10,6 +10,7 @@ import android.security.keystore.KeyProperties
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.seconds
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -39,6 +41,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
         private const val BIOMETRIC_KEY_NAME = "notely_biometric_key"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val SALT_SIZE = 16
+        private const val IV_SIZE = 12
+        private const val KEY_SIZE = 256
+        private const val ITERATIONS = 65536
     }
 
     // THEME
@@ -48,7 +54,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleTheme() {
         val newSetting = !_isDarkTheme.value
         _isDarkTheme.value = newSetting
-        prefs.edit().putBoolean("is_dark_mode", newSetting).apply()
+        prefs.edit { putBoolean("is_dark_mode", newSetting) }
     }
 
     // CLIPBOARD SECURITY
@@ -58,7 +64,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleClipboardClear() {
         val newSetting = !_isClipboardClearEnabled.value
         _isClipboardClearEnabled.value = newSetting
-        prefs.edit().putBoolean("clipboard_autoclear", newSetting).apply()
+        prefs.edit { putBoolean("clipboard_autoclear", newSetting) }
     }
 
     // SCRAMBLE KEYPAD
@@ -68,7 +74,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun togglePinScramble() {
         val newSetting = !_isPinScrambleEnabled.value
         _isPinScrambleEnabled.value = newSetting
-        prefs.edit().putBoolean("pin_scramble_enabled", newSetting).apply()
+        prefs.edit { putBoolean("pin_scramble_enabled", newSetting) }
     }
 
     // AUTO-SAVE NOTES
@@ -78,7 +84,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleAutoSave() {
         val newSetting = !_isAutoSaveEnabled.value
         _isAutoSaveEnabled.value = newSetting
-        prefs.edit().putBoolean("auto_save_enabled", newSetting).apply()
+        prefs.edit { putBoolean("auto_save_enabled", newSetting) }
     }
 
     // AUTO-LOCK
@@ -90,7 +96,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoLockTimeout(timeoutMs: Long) {
         _autoLockTimeout.value = timeoutMs
-        prefs.edit().putLong("auto_lock_timeout", timeoutMs).apply()
+        prefs.edit { putLong("auto_lock_timeout", timeoutMs) }
     }
 
     fun bypassAutoLock() {
@@ -107,9 +113,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val clipboard = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 if (clipboard.hasPrimaryClip()) {
                     val clip = android.content.ClipData.newPlainText("Notely", "")
+                    @Suppress("UsePropertyAccessSyntax")
                     clipboard.setPrimaryClip(clip)
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
             }
         }
     }
@@ -189,7 +196,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     break
                 }
                 _lockoutTimeRemaining.value = currentRemainingMs / 1000
-                delay(1000)
+                delay(1.seconds)
             }
             _lockoutTimeRemaining.value = 0
             _errorMessage.value = null
@@ -276,7 +283,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             NoteDatabase.wipeDatabaseKeys(getApplication())
             pinManager.wipeAllSecureData()
             deleteBiometricKey()
-            prefs.edit().clear().apply()
+            prefs.edit { clear() }
 
             launch(Dispatchers.Main) {
                 _isPinSet.value = false
@@ -300,7 +307,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleBiometricAuth(enabled: Boolean) {
         _isBiometricEnabled.value = enabled
-        prefs.edit().putBoolean("biometric_enabled", enabled).apply()
+        prefs.edit { putBoolean("biometric_enabled", enabled) }
     }
 
     fun canUseBiometrics(context: Context): Boolean {
@@ -316,7 +323,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (keyStore.containsAlias(BIOMETRIC_KEY_NAME)) {
                 keyStore.deleteEntry(BIOMETRIC_KEY_NAME)
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             // Sentinel: Prevent information leakage from cryptographic exceptions
         }
     }
@@ -349,12 +356,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             )
             cipher.init(Cipher.ENCRYPT_MODE, secretKey)
             return cipher
-        } catch (e: KeyPermanentlyInvalidatedException) {
+        } catch (_: KeyPermanentlyInvalidatedException) {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE)
             keyStore.load(null)
             keyStore.deleteEntry(BIOMETRIC_KEY_NAME)
             return null
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             return null
         }
     }
@@ -373,7 +380,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         _errorMessage.value = null
                         _lockoutTimeRemaining.value = 0L
                         pinManager.resetFailures()
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         _errorMessage.value = "Biometric authentication failed due to cryptographic error."
                     }
                 }
@@ -448,20 +455,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         return note.copy(id = newId)
     }
 
-    fun addNote(title: String, content: String, fontName: String, tags: String, styleMetadata: String) {
-        viewModelScope.launch {
-            noteDao.insert(Note(title = title, content = content, fontName = fontName, tags = tags, styleMetadata = styleMetadata))
-        }
-    }
-
     fun deleteNote(note: Note) {
         viewModelScope.launch { noteDao.delete(note) }
-    }
-
-    fun updateNote(note: Note) {
-        viewModelScope.launch {
-            noteDao.update(note.copy(timestamp = System.currentTimeMillis()))
-        }
     }
 
     fun toggleFavorite(note: Note) {
@@ -473,10 +468,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     // ENCRYPTED IMPORT / EXPORT LOGIC
     private val gson = Gson()
-    private val SALT_SIZE = 16
-    private val IV_SIZE = 12
-    private val KEY_SIZE = 256
-    private val ITERATIONS = 65536
 
     fun exportEncryptedNotes(uri: Uri, password: String) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -497,7 +488,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     output.write(iv)
                     output.write(encryptedBytes)
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _errorMessage.value = "Export Failed: An error occurred during encryption."
             }
         }
@@ -529,7 +520,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     noteDao.insertAll(notesToInsert)
                 }
                 _errorMessage.value = "Import Successful"
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 _errorMessage.value = "Import Failed: Incorrect Password or Corrupt File"
             }
         }

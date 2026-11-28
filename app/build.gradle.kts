@@ -61,7 +61,7 @@ dependencies {
     implementation(libs.androidx.fragment.ktx)
     ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.security.crypto)
-    implementation(libs.android.database.sqlcipher)
+    implementation(libs.sqlcipher.android)
     implementation(libs.androidx.sqlite)
     implementation("com.google.code.gson:gson:2.13.2")
 

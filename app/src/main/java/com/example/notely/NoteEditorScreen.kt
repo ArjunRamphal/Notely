@@ -40,6 +40,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,7 +73,7 @@ fun NoteEditorScreen(
 
     val secureKeyboardOptions = KeyboardOptions(
         capitalization = KeyboardCapitalization.Sentences,
-        autoCorrect = false,
+        autoCorrectEnabled = false,
         keyboardType = KeyboardType.Text,
         imeAction = ImeAction.Default
     )
@@ -93,7 +94,7 @@ fun NoteEditorScreen(
     }
 
     LaunchedEffect(title, textFieldValue.text, tags, currentFontName, richTextState.spans) {
-        delay(3000)
+        delay(3.seconds)
         if (isAutoSaveEnabled && (title.isNotBlank() || tags.isNotBlank() || textFieldValue.text.isNotBlank())) {
             onAutoSave(title, richTextState.text, currentFontName, tags, StyleSerializer.serialize(richTextState.spans))
         }

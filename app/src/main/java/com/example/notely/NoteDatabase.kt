@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Delete
@@ -16,7 +17,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
-import net.sqlcipher.database.SupportFactory
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -83,7 +84,7 @@ abstract class NoteDatabase : RoomDatabase() {
 
                 // 2. Retrieve (or generate) the raw 32-byte key using Keystore
                 val passphrase = getOrGenerateKey(context)
-                val factory = SupportFactory(passphrase)
+                val factory = SupportOpenHelperFactory(passphrase)
 
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
@@ -113,7 +114,7 @@ abstract class NoteDatabase : RoomDatabase() {
                 // 2a. If we have a saved DB key, decrypt it using the Master Key
                 try {
                     decryptKey(encryptedBlob)
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     // If decryption fails (e.g. key invalidated), we must recreate.
                     generateAndSaveNewKey(prefs)
                 }
@@ -132,7 +133,7 @@ abstract class NoteDatabase : RoomDatabase() {
             val encryptedBlob = encryptKey(newKey)
 
             // Save the encrypted blob to standard prefs
-            prefs.edit().putString(ENCRYPTED_KEY_NAME, encryptedBlob).apply()
+            prefs.edit { putString(ENCRYPTED_KEY_NAME, encryptedBlob) }
 
             return newKey
         }
@@ -200,7 +201,7 @@ abstract class NoteDatabase : RoomDatabase() {
 
         fun wipeDatabaseKeys(context: Context) {
             // Clear encrypted blob
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit { clear() }
 
             // Delete Master Key
             try {
@@ -209,7 +210,7 @@ abstract class NoteDatabase : RoomDatabase() {
                 if (keyStore.containsAlias(KEY_ALIAS)) {
                     keyStore.deleteEntry(KEY_ALIAS)
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 // Sentinel: Prevent information leakage from cryptographic exceptions
             }
         }
